@@ -26,6 +26,10 @@ ALLOWED_EXACT = {
     "___chkstk_ms",
     "__GSHandlerCheck",
     "__C_specific_handler",
+    "__isa_available_default",
+    "__isa_available",
+    "__favor",
+    "RtlSecureZeroMemory",
     # MSVC UCRT inline stdio / wchar / config COMDAT functions.
     "__local_stdio_printf_options",
     "__local_stdio_scanf_options",
@@ -69,6 +73,8 @@ ALLOWED_PREFIXES = (
     "__@@_PchSym_",
     "__imp_",
     "__local_stdio_",
+    "??_C@",
+    "?_OptionsStorage@?1??__local_stdio_",
     "__stdio_common_",
     "DW.",
     "GCC_except_table",
@@ -185,7 +191,10 @@ def is_allowed_cxx(sym: str, prefix: str, is_windows: bool) -> bool:
     if is_windows and sym.startswith("?"):
         # MSVC string literals, dynamic init/atexit, UCRT stdio options storage,
         # and placement new/delete COMDATs.
-        if sym.startswith(("??_C@", "??__F", "??__E", "?_OptionsStorage@?1??__local_stdio_")):
+        if sym.startswith(("??_C@", "??__F", "??__E", "?_OptionsStorage@?1??__local_stdio_", "?__empty_global_delete@@")):
+            return True
+        # MSVC hash-named anonymous lambda COMDATs.
+        if re.search(r"<lambda_[0-9a-f]{32}>", sym):
             return True
         if sym in (
             "??2@YAPEAX_KPEAX@Z",

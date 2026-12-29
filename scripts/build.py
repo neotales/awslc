@@ -263,16 +263,32 @@ def main() -> int:
     # A few libssl structs/functions sit in the global namespace and would leak
     # unprefixed unless added here.
     extra_cxx_symbols = [
+        # Global-namespace C++ structs/functions in libssl (skipped by read_symbols.go).
         "ssl_st",
         "ssl_ctx_st",
         "ssl_session_st",
+        "ssl_ech_keys_st",
         "ssl_x509_persist_peer_ca_names",
         "tls_print_all_supported_cipher_suites",
         "lh_SSL_SESSION_call_cmp_key",
         "lh_SSL_SESSION_call_cmp_func",
         "lh_SSL_SESSION_call_doall_arg",
         "lh_SSL_SESSION_call_hash_func",
+        "lh_SSL_SESSION_free",
+        "lh_SSL_SESSION_num_items",
         "sk_SSL_CUSTOM_EXTENSION_call_free_func",
+        "sk_SSL_CUSTOM_EXTENSION_free",
+        "sk_SSL_CUSTOM_EXTENSION_new_null",
+        "sk_SSL_CUSTOM_EXTENSION_num",
+        "sk_SSL_CUSTOM_EXTENSION_pop_free",
+        "sk_SSL_CUSTOM_EXTENSION_push",
+        "sk_SSL_CUSTOM_EXTENSION_value",
+        # COFF COMMON symbols in libcrypto (SectionNumber == 0, skipped by listSymbolsPE).
+        "is_a_tty",
+        "tty_in",
+        "tty_new",
+        "tty_orig",
+        "tty_out",
     ]
     raw_syms = {line.strip() for line in symbols_file.read_text(encoding="utf-8").splitlines() if line.strip()}
     skipped_syms = sorted(s for s in raw_syms if should_skip_prefix(s))
