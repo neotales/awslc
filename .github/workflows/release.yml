@@ -191,6 +191,7 @@ jobs:
       TAG: ${{ needs.plan.outputs.tag }}
       CHANNEL: ${{ needs.plan.outputs.channel }}
       GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -215,10 +216,11 @@ jobs:
         if: needs.plan.outputs.github_release == 'true'
         run: |
           set -euo pipefail
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "GitHub release $TAG already exists; skipping create"
           else
             gh release create "$TAG" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --title "awslc $TAG" \
               --notes "Prebuilt symbol-prefixed AWS-LC and Argon2 static libraries ($TAG). See metadata.json inside each archive and SHA256SUMS.txt for verification."
