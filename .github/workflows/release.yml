@@ -1,0 +1,267 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Release channel on anoma.ly/release"
+        type: choice
+        required: true
+        default: dev
+        options:
+          - dev
+          - stable
+      version:
+        description: "Version override (SemVer without leading v; defaults to versions.json)"
+        type: string
+        required: false
+        default: ""
+      publish:
+        description: "Publish to anoma.ly/release (and GitHub Releases for stable)"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      should_run: ${{ steps.meta.outputs.should_run }}
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      channel: ${{ steps.meta.outputs.channel }}
+      publish: ${{ steps.meta.outputs.publish }}
+      github_release: ${{ steps.meta.outputs.github_release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: meta
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pinned=$(jq -er .version versions.json)
+          should_run="true"
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF#refs/tags/}"
+            version="${tag#v}"
+            if [[ "$version" != "$pinned" ]]; then
+              echo "Tag $tag does not match versions.json ($pinned)" >&2
+              exit 1
+            fi
+            channel="stable"
+            publish="true"
+            github_release="true"
+          elif [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == "refs/heads/main" ]]; then
+            version="$pinned"
+            tag="v${version}"
+            channel="stable"
+            if gh release view "$tag" >/dev/null 2>&1; then
+              echo "Release $tag already exists; skipping auto-release on main"
+              should_run="false"
+              publish="false"
+              github_release="false"
+            else
+              echo "Release $tag does not exist yet; building and publishing"
+              publish="true"
+              github_release="true"
+            fi
+          else
+            version="${{ inputs.version }}"
+            version="${version#v}"
+            if [[ -z "$version" ]]; then
+              version="$pinned"
+            fi
+            tag="v${version}"
+            channel="${{ inputs.channel }}"
+            publish="${{ inputs.publish }}"
+            if [[ "$channel" == "stable" && "$publish" == "true" ]]; then
+              github_release="true"
+            else
+              github_release="false"
+            fi
+          fi
+          echo "should_run=$should_run" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "github_release=$github_release" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build (${{ matrix.target }})
+    needs: plan
+    if: needs.plan.outputs.should_run == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            os: ubuntu-22.04
+          - target: linux-arm64
+            os: ubuntu-22.04-arm
+          - target: android-arm64
+            os: ubuntu-22.04
+          - target: macos-arm64
+            os: macos-15
+          - target: macos-x64
+            os: macos-15
+          - target: ios-arm64
+            os: macos-15
+          - target: ios-arm64-sim
+            os: macos-15
+          - target: windows-x64
+            os: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23.x"
+
+      - name: Install build tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build perl python3
+
+      - name: Install build tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install cmake ninja
+
+      - name: Install build tools (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install -y ninja nasm --no-progress
+          echo "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Setup MSVC (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build, audit, and smoke test
+        shell: bash
+        run: |
+          python3 scripts/build.py \
+            --target "${{ matrix.target }}" \
+            --version "${{ needs.plan.outputs.version }}" \
+            --out-dir dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: [plan, build]
+    if: needs.plan.outputs.should_run == 'true' && needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      RELEASE: https://anoma.ly/release
+      VERSION: ${{ needs.plan.outputs.version }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd dist
+          ls -lh
+          sha256sum awslc-* | LC_ALL=C sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist/*"
+
+      - name: Publish GitHub Release
+        if: needs.plan.outputs.github_release == 'true'
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "GitHub release $TAG already exists; skipping create"
+          else
+            gh release create "$TAG" dist/* \
+              --target "$GITHUB_SHA" \
+              --title "awslc $TAG" \
+              --notes "Prebuilt symbol-prefixed AWS-LC and Argon2 static libraries ($TAG). See metadata.json inside each archive and SHA256SUMS.txt for verification."
+          fi
+
+      - name: Publish to anoma.ly/release
+        run: |
+          set -euo pipefail
+          notes_url="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          if [[ "$CHANNEL" != "stable" ]]; then
+            notes_url="https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          fi
+          # Packaging revisions like 5.19.0-1 are parsed as SemVer prereleases,
+          # so allow_prerelease is set when the version contains '-'.
+          allow_pre=false
+          if [[ "$VERSION" == *-* ]]; then
+            allow_pre=true
+          fi
+          jq -n \
+            --arg channel "$CHANNEL" \
+            --arg version "$VERSION" \
+            --arg notes_url "$notes_url" \
+            --argjson allow_pre "$allow_pre" \
+            '{
+              channel: $channel,
+              version: $version,
+              notes_url: $notes_url,
+              allow_prerelease: $allow_pre,
+              distributions: [{kind: "direct"}]
+            }' > release.json
+
+          curl -fsSL https://anoma.ly/release/client.sh | bash -s -- publish \
+            --app awslc \
+            --artifact lib \
+            --release release.json \
+            --target "linux-x64=dist/awslc-${VERSION}-linux-x64.tar.gz" \
+            --target "linux-arm64=dist/awslc-${VERSION}-linux-arm64.tar.gz" \
+            --target "macos-arm64=dist/awslc-${VERSION}-macos-arm64.tar.gz" \
+            --target "macos-x64=dist/awslc-${VERSION}-macos-x64.tar.gz" \
+            --target "windows-x64=dist/awslc-${VERSION}-windows-x64.zip" \
+            --target "ios-arm64=dist/awslc-${VERSION}-ios-arm64.tar.gz" \
+            --target "ios-arm64-sim=dist/awslc-${VERSION}-ios-arm64-sim.tar.gz" \
+            --target "android-arm64=dist/awslc-${VERSION}-android-arm64.tar.gz" \
+            --verify-downloads \
+            --out manifest.json
+          cat manifest.json

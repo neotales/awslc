@@ -1,0 +1,73 @@
+name: Check upstream
+
+on:
+  schedule:
+    - cron: "0 12 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: check-upstream
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.PR_TOKEN || github.token }}
+
+      - id: check
+        name: Check upstream tags
+        env:
+          GH_TOKEN: ${{ secrets.PR_TOKEN || github.token }}
+        run: python3 scripts/check_upstream.py --apply
+
+      - name: Open bump PR
+        if: steps.check.outputs.updated == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.PR_TOKEN || github.token }}
+          NEW_VERSION: ${{ steps.check.outputs.new_version }}
+          OLD_VERSION: ${{ steps.check.outputs.old_version }}
+          SUMMARY: ${{ steps.check.outputs.summary }}
+          AWSLC_TAG: ${{ steps.check.outputs.awslc_tag }}
+          AWSLC_COMMIT: ${{ steps.check.outputs.awslc_commit }}
+          ARGON2_TAG: ${{ steps.check.outputs.argon2_tag }}
+          ARGON2_COMMIT: ${{ steps.check.outputs.argon2_commit }}
+        run: |
+          set -euo pipefail
+          branch="bump/v${NEW_VERSION}"
+          existing=$(gh pr list --state open --head "$branch" --json number --jq 'length')
+          if [[ "$existing" != "0" ]]; then
+            echo "Open PR already exists for $branch; skipping"
+            exit 0
+          fi
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            echo "Branch $branch already exists on origin; skipping"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add versions.json
+          git commit -m "bump: v${NEW_VERSION} (${SUMMARY})"
+          git push origin "$branch"
+
+          gh pr create \
+            --base main \
+            --head "$branch" \
+            --title "bump: v${NEW_VERSION} (${SUMMARY})" \
+            --body "Automated upstream bump from \`${OLD_VERSION}\` to \`${NEW_VERSION}\`.
+
+          - \`aws/aws-lc\`: \`${AWSLC_TAG}\` (\`${AWSLC_COMMIT}\`)
+          - \`P-H-C/phc-winner-argon2\`: \`${ARGON2_TAG}\` (\`${ARGON2_COMMIT}\`)
+
+          Merging this PR into \`main\` automatically builds, audits, smoke-tests, and publishes \`v${NEW_VERSION}\` to GitHub Releases and \`https://anoma.ly/release/awslc/lib/stable.json\`.
+
+          Note: if this PR was opened with the default \`GITHUB_TOKEN\` (no \`PR_TOKEN\` secret configured), GitHub will not trigger \`pull_request\` CI automatically — close/reopen the PR or run the \`CI\` workflow via \`workflow_dispatch\` on \`${branch}\` before merging."

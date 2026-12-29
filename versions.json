@@ -1,0 +1,21 @@
+{
+  "version": "5.19.0-1",
+  "awslc": {
+    "repo": "https://github.com/aws/aws-lc.git",
+    "tag": "v5.19.0",
+    "commit": "99ba05918ab9a80159d7404f8aefc2c21fb668ed",
+    "prefix": "anomaly_awslc"
+  },
+  "argon2": {
+    "repo": "https://github.com/P-H-C/phc-winner-argon2.git",
+    "tag": "20190702",
+    "commit": "62358ba2123abd17fccf2a108a301d4b52c01a7c",
+    "prefix": "anomaly_argon2"
+  },
+  "baselines": {
+    "macos_deployment_target": "14.4",
+    "ios_deployment_target": "17.4",
+    "android_api_level": 28,
+    "windows_crt": "MultiThreadedDLL"
+  }
+}

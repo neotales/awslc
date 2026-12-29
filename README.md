@@ -1,0 +1,90 @@
+# awslc
+
+Anomaly's reproducible, prebuilt, symbol-prefixed static libraries for [AWS-LC](https://github.com/aws/aws-lc) (`libcrypto` + `libssl`) and reference [Argon2](https://github.com/P-H-C/phc-winner-argon2).
+
+Consumers can link a single static binary or embedded shared library with no CMake, NASM, Perl, Go, or system OpenSSL required on developer machines, and with zero symbol collisions against a host process that already links OpenSSL, BoringSSL, AWS-LC, or Argon2.
+
+This is not a fork. Upstream repositories are pinned by exact tag and commit SHA in [`versions.json`](versions.json), verified on every build, compiled with `BORINGSSL_PREFIX=anomaly_awslc` (and `anomaly_argon2_` for Argon2), audited for leaked symbols, and smoke-tested with a C11 program.
+
+## Pinned versions
+
+See [`versions.json`](versions.json) for the authoritative pins:
+
+| Upstream | Tag | Commit | Symbol prefix |
+| --- | --- | --- | --- |
+| `aws/aws-lc` | `v5.19.0` | `99ba05918ab9a80159d7404f8aefc2c21fb668ed` | `anomaly_awslc_` (C++: `bssl::anomaly_awslc`) |
+| `P-H-C/phc-winner-argon2` | `20190702` | `62358ba2123abd17fccf2a108a301d4b52c01a7c` | `anomaly_argon2_` |
+
+Release versions follow `<aws-lc-version>-<packaging-rev>` (e.g. `5.19.0-1`, tag `v5.19.0-1`).
+
+## Targets and baselines
+
+| Target | Runner | Baseline / ABI | Archive |
+| --- | --- | --- | --- |
+| `linux-x64` | `ubuntu-22.04` | glibc 2.35, baseline x86-64 (runtime CPU dispatch in AWS-LC; SSE2 in Argon2) | `.tar.gz` |
+| `linux-arm64` | `ubuntu-22.04-arm` | glibc 2.35, aarch64 | `.tar.gz` |
+| `macos-arm64` | `macos-15` | `MACOSX_DEPLOYMENT_TARGET=14.4` | `.tar.gz` |
+| `macos-x64` | `macos-15` | `MACOSX_DEPLOYMENT_TARGET=14.4`, cross-compiled | `.tar.gz` |
+| `windows-x64` | `windows-2022` | MSVC dynamic CRT `/MD` (`MultiThreadedDLL`, verified with `/NODEFAULTLIB:libcmt`) | `.zip` |
+| `ios-arm64` | `macos-15` | `iphoneos` SDK, iOS 17.4 | `.tar.gz` |
+| `ios-arm64-sim` | `macos-15` | `iphonesimulator` SDK, iOS 17.4 | `.tar.gz` |
+| `android-arm64` | `ubuntu-22.04` | Android NDK `arm64-v8a`, API 28 | `.tar.gz` |
+
+## Build options
+
+- Static-only, position-independent (`BUILD_SHARED_LIBS=OFF`, `CMAKE_POSITION_INDEPENDENT_CODE=ON`).
+- `BUILD_TESTING=OFF`, `BUILD_TOOL=OFF`, `BUILD_LIBSSL=ON` (includes TLS 1.2/1.3, DTLS 1.2, and QUIC-TLS `SSL_set_quic_method`).
+- `DISABLE_CPU_JITTER_ENTROPY=ON` (equivalent to `AWS_LC_SYS_NO_JITTER_ENTROPY=1`) so AWS-LC uses the OS RNG without 10–50 ms startup jitter sampling or `abort()` on coarse VM timers.
+- Two-pass AWS-LC prefix build: pass 1 builds unprefixed `crypto` and `ssl`, `util/read_symbols.go` extracts all target-specific C/asm symbols (plus global-namespace C++ identifiers in `libssl` that `read_symbols.go` skips, such as `ssl_st`, `ssl_ctx_st`, `ssl_session_st`, and `tls_print_all_supported_cipher_suites`), and pass 2 rebuilds with `BORINGSSL_PREFIX=anomaly_awslc` and `BORINGSSL_PREFIX_SYMBOLS`.
+- Argon2 is compiled via [`argon2/CMakeLists.txt`](argon2/CMakeLists.txt) with both public and internal symbols prefixed (`anomaly_argon2_*`). Only the public `argon2*` macros are installed in `include/anomaly_argon2_prefix.h` (included automatically by `include/argon2.h`). On MSVC, `__declspec(dllexport)` is stripped from the packaged `argon2.h` so consumer DLLs do not re-export Argon2 symbols.
+
+## Archive layout
+
+```text
+awslc-<version>-<target>/
+  lib/
+    libanomaly_awslc_crypto.a   # anomaly_awslc_crypto.lib on Windows
+    libanomaly_awslc_ssl.a      # anomaly_awslc_ssl.lib on Windows
+    libanomaly_argon2.a         # anomaly_argon2.lib on Windows
+  include/
+    openssl/...                 # includes boringssl_prefix_symbols.h
+    argon2.h                    # includes anomaly_argon2_prefix.h
+    anomaly_argon2_prefix.h
+  licenses/
+    LICENSE.aws-lc
+    NOTICE.aws-lc
+    LICENSE.argon2
+  metadata.json
+```
+
+Library filenames are prefixed so `-lanomaly_awslc_ssl -lanomaly_awslc_crypto -lanomaly_argon2` never accidentally resolves to a system `libssl`/`libcrypto`.
+
+### Downloads
+
+Published to both GitHub Releases and `https://anoma.ly/release`:
+
+- Manifest: `https://anoma.ly/release/awslc/lib/stable.json` (and `dev.json`)
+- Latest archive: `https://anoma.ly/release/awslc/lib/stable/<target>`
+
+## Verify hashes and attestations
+
+```sh
+sha256sum -c SHA256SUMS.txt
+gh attestation verify awslc-5.19.0-1-linux-x64.tar.gz --repo anomalyco/awslc
+```
+
+## Build locally
+
+Requires `cmake`, `ninja`, `go` (1.20+), `perl`, `python3`, and a C/C++ compiler (plus `nasm` and an MSVC x64 developer prompt on Windows, or `ANDROID_NDK_HOME` for `android-arm64`).
+
+```sh
+python3 scripts/build.py --target linux-x64
+```
+
+This clones and verifies both upstreams into `.build/src/`, builds, runs [`scripts/audit_symbols.py`](scripts/audit_symbols.py) and [`scripts/smoke_test.py`](scripts/smoke_test.py), and writes the archive to `dist/`.
+
+## Upstream tracking and releases
+
+- [`.github/workflows/check-upstream.yml`](.github/workflows/check-upstream.yml) runs daily (and on `workflow_dispatch`), checks the latest release tag on `aws/aws-lc` and latest tag on `P-H-C/phc-winner-argon2`, resolves the exact peeled commit SHA, updates `versions.json` (resetting the packaging revision to `1` on a new AWS-LC tag, or incrementing it on an Argon2-only bump), and opens a PR.
+  - Note: PRs created with the default `GITHUB_TOKEN` do not trigger `pull_request` workflows automatically; add a `PR_TOKEN` repository secret (or close/reopen the PR / dispatch `CI`) to run the matrix before merging.
+- [`.github/workflows/release.yml`](.github/workflows/release.yml) runs on pushes to `main`, `v*` tag pushes, and `workflow_dispatch`. On `main`, if `v<version>` from `versions.json` does not yet have a GitHub Release, it automatically builds, audits, smoke-tests, attests, creates the `v<version>` GitHub Release (and tag), and publishes to `https://anoma.ly/release` (`stable`). Use `workflow_dispatch` with `channel=dev` to rehearse on the `dev` channel.
