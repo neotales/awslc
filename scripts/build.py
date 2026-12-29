@@ -23,6 +23,8 @@ import zipfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from audit_symbols import should_skip_prefix  # noqa: E402
 
 TARGETS = (
     "linux-x64",
@@ -272,7 +274,13 @@ def main() -> int:
         "lh_SSL_SESSION_call_hash_func",
         "sk_SSL_CUSTOM_EXTENSION_call_free_func",
     ]
-    existing_syms = {line.strip() for line in symbols_file.read_text(encoding="utf-8").splitlines() if line.strip()}
+    raw_syms = {line.strip() for line in symbols_file.read_text(encoding="utf-8").splitlines() if line.strip()}
+    skipped_syms = sorted(s for s in raw_syms if should_skip_prefix(s))
+    if skipped_syms:
+        preview = ", ".join(skipped_syms[:30])
+        more = f" ... (+{len(skipped_syms) - 30} more)" if len(skipped_syms) > 30 else ""
+        print(f"[build] skipped {len(skipped_syms)} non-identifier/CRT/COMDAT symbol(s): {preview}{more}")
+    existing_syms = {s for s in raw_syms if not should_skip_prefix(s)}
     existing_syms.update(extra_cxx_symbols)
     symbols_file.write_text("\n".join(sorted(existing_syms)) + "\n", encoding="utf-8")
     sym_count = len(existing_syms)

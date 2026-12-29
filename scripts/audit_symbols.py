@@ -15,26 +15,48 @@ import sys
 from pathlib import Path
 
 # Symbols that compilers/CRTs emit into static archives (COMDAT/weak/inline)
-# and that must not be prefixed.
+# and that must neither be fed into BORINGSSL_PREFIX_SYMBOLS nor flagged by
+# the symbol audit.
 ALLOWED_EXACT = {
     "sdallocx",
-    "__local_stdio_printf_options",
-    "__local_stdio_scanf_options",
-    "_vscprintf",
-    "_vscprintf_l",
-    "_vsscanf_l",
-    "_vsnprintf",
-    "_vsnprintf_l",
     "_xmm",
-    "sscanf",
-    "vsnprintf",
-    "snprintf",
-    "sprintf",
-    "fprintf",
-    "printf",
+    "_fltused",
     "__security_check_cookie",
     "__chkstk",
     "___chkstk_ms",
+    "__GSHandlerCheck",
+    "__C_specific_handler",
+    # MSVC UCRT inline stdio / wchar / config COMDAT functions.
+    "__local_stdio_printf_options",
+    "__local_stdio_scanf_options",
+    "printf", "fprintf", "sprintf", "snprintf",
+    "vprintf", "vfprintf", "vsprintf", "vsnprintf",
+    "printf_s", "fprintf_s", "sprintf_s",
+    "vprintf_s", "vfprintf_s", "vsprintf_s", "vsnprintf_s",
+    "scanf", "fscanf", "sscanf",
+    "vscanf", "vfscanf", "vsscanf",
+    "scanf_s", "fscanf_s", "sscanf_s",
+    "vscanf_s", "vfscanf_s", "vsscanf_s",
+    "_snprintf", "_snprintf_l", "_snprintf_s", "_snprintf_s_l", "_snprintf_c", "_snprintf_c_l",
+    "_vsnprintf", "_vsnprintf_l", "_vsnprintf_s", "_vsnprintf_s_l", "_vsnprintf_c", "_vsnprintf_c_l",
+    "_scprintf", "_scprintf_l", "_scprintf_p", "_scprintf_p_l",
+    "_vscprintf", "_vscprintf_l", "_vscprintf_p", "_vscprintf_p_l",
+    "_sprintf_l", "_sprintf_s_l", "_sprintf_p", "_sprintf_p_l",
+    "_vsprintf_l", "_vsprintf_s_l", "_vsprintf_p", "_vsprintf_p_l",
+    "_fprintf_l", "_fprintf_s_l", "_vfprintf_l", "_vfprintf_s_l",
+    "_printf_l", "_printf_s_l", "_vprintf_l", "_vprintf_s_l",
+    "_sscanf_l", "_sscanf_s_l", "_vsscanf_l", "_vsscanf_s_l",
+    "_fscanf_l", "_fscanf_s_l", "_vfscanf_l", "_vfscanf_s_l",
+    "_scanf_l", "_scanf_s_l", "_vscanf_l", "_vscanf_s_l",
+    "_snscanf", "_snscanf_l", "_snscanf_s", "_snscanf_s_l",
+    "wprintf", "fwprintf", "swprintf", "vwprintf", "vfwprintf", "vswprintf",
+    "_snwprintf", "_snwprintf_l", "_snwprintf_s", "_vsnwprintf", "_vsnwprintf_l", "_vsnwprintf_s",
+    "_scwprintf", "_vscwprintf", "_vscwprintf_l", "swscanf", "vswscanf",
+    # MSVC UCRT inline time/stat wrappers.
+    "time", "gmtime", "localtime", "mktime", "difftime", "ctime",
+    "stat", "fstat", "_stat", "_fstat",
+    # MSVC UCRT inline math/stdlib wrappers.
+    "strtof", "strtold", "fpclassify", "signbit", "isnan", "isinf", "isfinite", "isnormal",
 }
 
 ALLOWED_PREFIXES = (
@@ -43,9 +65,11 @@ ALLOWED_PREFIXES = (
     "__xmm@",
     "__ymm@",
     "__zmm@",
-    "__mask@@",
+    "__mask@",
     "__@@_PchSym_",
     "__imp_",
+    "__local_stdio_",
+    "__stdio_common_",
     "DW.",
     "GCC_except_table",
     "OUTLINED_FUNCTION_",
@@ -59,6 +83,19 @@ ALLOWED_PREFIXES = (
     "__guard_",
     "__aarch64_",
 )
+
+C_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def should_skip_prefix(sym: str) -> bool:
+    """Return True if a symbol from read_symbols.go must not be #define-prefixed."""
+    if not C_IDENT_RE.match(sym):
+        return True
+    if sym in ALLOWED_EXACT:
+        return True
+    if sym.startswith(ALLOWED_PREFIXES):
+        return True
+    return False
 
 # Extra hard-fail check for well-known unprefixed crypto/TLS/Argon2 symbols.
 FORBIDDEN_RE = re.compile(
@@ -146,8 +183,16 @@ def list_defined_globals(archive: Path, kind: str, exe: str) -> list[tuple[str, 
 
 def is_allowed_cxx(sym: str, prefix: str, is_windows: bool) -> bool:
     if is_windows and sym.startswith("?"):
-        # MSVC string literals and compiler-generated RTTI/std COMDATs.
-        if sym.startswith(("??_C@", "??__F", "??__E")):
+        # MSVC string literals, dynamic init/atexit, UCRT stdio options storage,
+        # and placement new/delete COMDATs.
+        if sym.startswith(("??_C@", "??__F", "??__E", "?_OptionsStorage@?1??__local_stdio_")):
+            return True
+        if sym in (
+            "??2@YAPEAX_KPEAX@Z",
+            "??3@YAXPEAX0@Z",
+            "??_U@YAPEAX_KPEAX@Z",
+            "??_V@YAXPEAX0@Z",
+        ):
             return True
         if f"@{prefix}@bssl@" in sym or f"{prefix}_" in sym:
             return True
