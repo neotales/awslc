@@ -26,6 +26,10 @@ jobs:
             os: ubuntu-22.04
           - target: linux-arm64
             os: ubuntu-22.04-arm
+          - target: linux-x64-musl
+            os: ubuntu-24.04
+          - target: linux-arm64-musl
+            os: ubuntu-24.04-arm
           - target: android-arm64
             os: ubuntu-22.04
           - target: macos-arm64
@@ -38,17 +42,19 @@ jobs:
             os: macos-15
           - target: windows-x64
             os: windows-2022
+          - target: windows-arm64
+            os: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.23.x"
 
       - name: Install build tools (Linux)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !contains(matrix.target, '-musl')
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build perl python3
@@ -67,16 +73,23 @@ jobs:
 
       - name: Setup MSVC (Windows)
         if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         with:
-          arch: x64
+          arch: ${{ matrix.target == 'windows-arm64' && 'amd64_arm64' || 'x64' }}
+
+      - name: Build, audit, and smoke test (musl/Alpine)
+        if: contains(matrix.target, '-musl')
+        shell: bash
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work alpine:3.21 sh -c 'apk add --no-cache build-base cmake ninja go perl python3 git linux-headers && python3 scripts/build.py --target "${{ matrix.target }}" --out-dir dist'
 
       - name: Build, audit, and smoke test
+        if: ${{ !contains(matrix.target, '-musl') }}
         shell: bash
         run: |
           python3 scripts/build.py --target "${{ matrix.target }}" --out-dir dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: dist-${{ matrix.target }}
           path: dist/*

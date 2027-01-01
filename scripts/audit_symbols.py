@@ -88,6 +88,7 @@ ALLOWED_PREFIXES = (
     "$chain$",
     "__guard_",
     "__aarch64_",
+    "__arm64_",
 )
 
 C_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -238,6 +239,17 @@ def is_allowed(sym: str, prefix: str, target: str, allow_cxx: bool) -> bool:
     return False
 
 
+def contains_glibc_refs(archive: Path) -> bool:
+    """True if raw archive bytes reference glibc versions (e.g. GLIBC_2.17).
+
+    Objects built against glibc carry versioned-symbol records naming
+    ``GLIBC_*``; objects built against musl never do. Scanning the raw bytes
+    catches both version records and any embedded ``symbol@GLIBC_*`` strings
+    without depending on a specific nm/readelf flavour being installed.
+    """
+    return b"GLIBC_" in archive.read_bytes()
+
+
 def audit_archive(archive: Path, prefix: str, target: str, kind: str, exe: str, allow_cxx: bool) -> list[tuple[str, str]]:
     syms = list_defined_globals(archive, kind, exe)
     if not syms:
@@ -273,12 +285,21 @@ def main() -> int:
         ("anomaly_argon2.lib" if is_win else "libanomaly_argon2.a", args.argon2_prefix, False),
     ]
 
+    is_musl = args.target.endswith("-musl")
     total_bad = 0
     for fname, prefix, allow_cxx in specs:
         path = args.lib_dir / fname
         if not path.is_file():
             print(f"[audit] ERROR: missing archive {path}", file=sys.stderr)
             return 1
+        if is_musl:
+            # A musl archive must carry zero glibc version references; a
+            # GLIBC_* hit means glibc objects leaked into the build.
+            if contains_glibc_refs(path):
+                total_bad += 1
+                print(f"[audit] FAIL: glibc (GLIBC_*) references found in musl archive {fname}", file=sys.stderr)
+            else:
+                print(f"[audit] {fname}: no GLIBC_* references (musl)")
         bad = audit_archive(path, prefix, args.target, kind, exe, allow_cxx)
         if bad:
             total_bad += len(bad)

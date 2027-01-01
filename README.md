@@ -4,7 +4,7 @@ Anomaly's reproducible, prebuilt, symbol-prefixed static libraries for [AWS-LC](
 
 Consumers can link a single static binary or embedded shared library with no CMake, NASM, Perl, Go, or system OpenSSL required on developer machines, and with zero symbol collisions against a host process that already links OpenSSL, BoringSSL, AWS-LC, or Argon2.
 
-This is not a fork. Upstream repositories are pinned by exact tag and commit SHA in [`versions.json`](versions.json), verified on every build, compiled with `BORINGSSL_PREFIX=anomaly_awslc` (and `anomaly_argon2_` for Argon2), audited for leaked symbols, and smoke-tested with a C11 program.
+This repository is the `neotales/awslc` fork of `anomalyco/awslc`: alongside upstream's eight targets it adds `linux-x64-musl`, `linux-arm64-musl`, and `windows-arm64` (see [Targets and baselines](#targets-and-baselines)), so musl/Alpine and Windows-on-ARM consumers get the same audited, symbol-prefixed archives. AWS-LC and Argon2 themselves are not forked: upstream repositories are pinned by exact tag and commit SHA in [`versions.json`](versions.json), verified on every build, compiled with `BORINGSSL_PREFIX=anomaly_awslc` (and `anomaly_argon2_` for Argon2), audited for leaked symbols, and smoke-tested with a C11 program.
 
 ## Pinned versions
 
@@ -23,9 +23,12 @@ Release versions follow `<aws-lc-version>-<packaging-rev>` (e.g. `5.19.0-1`, tag
 | --- | --- | --- | --- |
 | `linux-x64` | `ubuntu-22.04` | glibc 2.35, baseline x86-64 (runtime CPU dispatch in AWS-LC; SSE2 in Argon2) | `.tar.gz` |
 | `linux-arm64` | `ubuntu-22.04-arm` | glibc 2.35, aarch64 | `.tar.gz` |
+| `linux-x64-musl` | `ubuntu-24.04` (Alpine 3.21 container) | musl libc, `x86_64-unknown-linux-musl`, baseline x86-64 (SSE2 in Argon2); built natively inside `alpine:3.21` with `build-base cmake ninja go perl python3 git linux-headers` | `.tar.gz` |
+| `linux-arm64-musl` | `ubuntu-24.04-arm` (Alpine 3.21 container) | musl libc, `aarch64-unknown-linux-musl` | `.tar.gz` |
 | `macos-arm64` | `macos-15` | `MACOSX_DEPLOYMENT_TARGET=14.4` | `.tar.gz` |
 | `macos-x64` | `macos-15` | `MACOSX_DEPLOYMENT_TARGET=14.4`, cross-compiled | `.tar.gz` |
 | `windows-x64` | `windows-2022` | MSVC dynamic CRT `/MD` (`MultiThreadedDLL`, verified with `/NODEFAULTLIB:libcmt`) | `.zip` |
+| `windows-arm64` | `windows-2022` | MSVC `amd64_arm64` cross-compile (ARM64, `/MD` verified with `/NODEFAULTLIB:libcmt`); AWS-LC `win64` perlasm via `armasm64`, `OPENSSL_NO_ASM=OFF`, `DISABLE_PERL=OFF`; smoke test is compile+link only (not executed on the x64 host) | `.zip` |
 | `ios-arm64` | `macos-15` | `iphoneos` SDK, iOS 17.4 | `.tar.gz` |
 | `ios-arm64-sim` | `macos-15` | `iphonesimulator` SDK, iOS 17.4 | `.tar.gz` |
 | `android-arm64` | `ubuntu-22.04` | Android NDK `arm64-v8a`, API 28 | `.tar.gz` |
@@ -59,9 +62,11 @@ awslc-<version>-<target>/
 
 Library filenames are prefixed so `-lanomaly_awslc_ssl -lanomaly_awslc_crypto -lanomaly_argon2` never accidentally resolves to a system `libssl`/`libcrypto`.
 
+The musl archives (`linux-x64-musl`, `linux-arm64-musl`) have the identical layout above; `audit_symbols.py` additionally fails if any `GLIBC_*` reference appears in a musl archive, and `smoke_test.py` likewise verifies the linked musl smoke executable has zero `GLIBC_*` version needs before running it.
+
 ### Downloads
 
-Published to both GitHub Releases and `https://anoma.ly/release`:
+On `anomalyco/awslc`, published to both GitHub Releases and `https://anoma.ly/release` (the `Publish to anoma.ly/release` step is gated with `if: github.repository_owner == 'anomalyco'`, and the `publish` job has no `release` environment, so `neotales/awslc` publishes cleanly to GitHub Releases — with `SHA256SUMS.txt` and build-provenance attestation — without Anomaly credentials):
 
 - Manifest: `https://anoma.ly/release/awslc/lib/stable.json` (and `dev.json`)
 - Latest archive: `https://anoma.ly/release/awslc/lib/stable/<target>`
@@ -82,6 +87,16 @@ python3 scripts/build.py --target linux-x64
 ```
 
 This clones and verifies both upstreams into `.build/src/`, builds, runs [`scripts/audit_symbols.py`](scripts/audit_symbols.py) and [`scripts/smoke_test.py`](scripts/smoke_test.py), and writes the archive to `dist/`.
+
+For the musl targets, build natively inside Alpine (the supported path, mirroring CI):
+
+```sh
+docker run --rm -v "$PWD:/work" -w /work alpine:3.21 sh -c \
+  'apk add --no-cache build-base cmake ninja go perl python3 git linux-headers && python3 scripts/build.py --target linux-x64-musl'
+# or: --target linux-arm64-musl  (on an arm64 host / ubuntu-24.04-arm runner)
+```
+
+`windows-arm64` is cross-compiled on `windows-2022` from an `amd64_arm64` MSVC developer prompt (`ilammy/msvc-dev-cmd` with `arch: amd64_arm64`); run `python3 scripts/build.py --target windows-arm64` from that prompt.
 
 ## Upstream tracking and releases
 

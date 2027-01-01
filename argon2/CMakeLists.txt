@@ -22,13 +22,19 @@ set(ARGON2_SOURCES
   "${ARGON2_SRC_DIR}/src/encoding.c"
 )
 
-# Use SSE2-only opt.c on x86_64 (baseline x86-64, no -march=native); ref.c elsewhere.
+# Use SSE2-only opt.c on x86_64 (baseline x86-64, no -march=native); ref.c
+# elsewhere. This covers: x86_64 musl (opt.c, SSE2 is baseline on x86_64) and
+# aarch64/arm64 musl + windows-arm64 (ARM64) targets (ref.c, portable C).
+# CMAKE_SYSTEM_PROCESSOR is pinned by scripts/build.py for the musl and
+# windows-arm64 targets so this selection is deterministic when cross-built.
 set(_argon2_arch "${CMAKE_SYSTEM_PROCESSOR}")
 if(CMAKE_OSX_ARCHITECTURES)
   list(GET CMAKE_OSX_ARCHITECTURES 0 _argon2_arch)
 endif()
 if(_argon2_arch MATCHES "^(x86_64|AMD64|amd64)$")
   list(APPEND ARGON2_SOURCES "${ARGON2_SRC_DIR}/src/opt.c")
+elseif(_argon2_arch MATCHES "^(aarch64|arm64|ARM64)$")
+  list(APPEND ARGON2_SOURCES "${ARGON2_SRC_DIR}/src/ref.c")
 else()
   list(APPEND ARGON2_SOURCES "${ARGON2_SRC_DIR}/src/ref.c")
 endif()

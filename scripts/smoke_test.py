@@ -29,6 +29,17 @@ def is_host_runnable(target: str) -> bool:
         return sys_name == "linux" and mach in ("x86_64", "amd64")
     if target == "linux-arm64":
         return sys_name == "linux" and mach in ("aarch64", "arm64")
+    if target == "linux-x64-musl":
+        # Runnable when built/run inside the Alpine (musl) container on the
+        # matching host arch; on a glibc host the smoke binary links against
+        # the host libc anyway, so arch+OS is the right gate (as linux-x64).
+        return sys_name == "linux" and mach in ("x86_64", "amd64")
+    if target == "linux-arm64-musl":
+        return sys_name == "linux" and mach in ("aarch64", "arm64")
+    if target == "windows-arm64":
+        # Cross-compiled from an x64 windows-2022 host: compile+link only,
+        # never execute (same treatment as ios-*/android-arm64).
+        return False
     if target == "macos-arm64":
         return sys_name == "darwin" and mach == "arm64"
     if target == "macos-x64":
@@ -41,6 +52,23 @@ def is_host_runnable(target: str) -> bool:
 def run(cmd: list[str]) -> None:
     print("[smoke] +", " ".join(cmd), flush=True)
     subprocess.run(cmd, check=True)
+
+
+def assert_no_glibc(exe: Path) -> None:
+    """Fail if a musl-target smoke executable references glibc versions.
+
+    Bytes-scan catches ``GLIBC_*`` version records/strings; when ``readelf``
+    is available (Alpine binutils) also reject any ``GLIBC_*`` version need.
+    """
+    data = exe.read_bytes()
+    if b"GLIBC_" in data:
+        raise RuntimeError(f"musl smoke executable {exe} references GLIBC_* symbols (glibc leak)")
+    readelf = shutil.which("readelf")
+    if readelf:
+        out = subprocess.run([readelf, "-V", str(exe)], check=True, capture_output=True, text=True).stdout
+        if "GLIBC_" in out:
+            raise RuntimeError(f"musl smoke executable {exe} has GLIBC_* version needs:\n{out}")
+    print(f"[smoke] {exe.name}: no GLIBC_* references (musl)")
 
 
 def main() -> int:
@@ -60,7 +88,7 @@ def main() -> int:
     args.work_dir.mkdir(parents=True, exist_ok=True)
 
     target = args.target
-    if target == "windows-x64":
+    if target in ("windows-x64", "windows-arm64"):
         exe = args.work_dir / "smoke.exe"
         obj = args.work_dir / "smoke.obj"
         cmd = [
@@ -84,7 +112,7 @@ def main() -> int:
             "bcrypt.lib",
             "user32.lib",
         ]
-    elif target in ("linux-x64", "linux-arm64"):
+    elif target in ("linux-x64", "linux-arm64", "linux-x64-musl", "linux-arm64-musl"):
         exe = args.work_dir / "smoke"
         cc = os.environ.get("CC") or shutil.which("cc") or shutil.which("gcc") or "clang"
         cmd = [
@@ -185,6 +213,8 @@ def main() -> int:
         raise RuntimeError(f"Unsupported target: {target}")
 
     run(cmd)
+    if target.endswith("-musl"):
+        assert_no_glibc(exe)
     if not args.link_only and is_host_runnable(target):
         run([str(exe)])
     else:
