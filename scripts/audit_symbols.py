@@ -239,15 +239,77 @@ def is_allowed(sym: str, prefix: str, target: str, allow_cxx: bool) -> bool:
     return False
 
 
-def contains_glibc_refs(archive: Path) -> bool:
-    """True if raw archive bytes reference glibc versions (e.g. GLIBC_2.17).
+# Glibc-only ABI symbols: undefined references to any of these in a musl
+# archive mean glibc objects/headers leaked into the build. These are checked
+# against undefined symbols (``nm -u``); a raw ``GLIBC_`` byte scan of a
+# relocatable ``.a`` is vacuous because relocatable objects carry no
+# ``GLIBC_*`` version tags (version needs only appear once linked). The
+# authoritative ``GLIBC_*`` version check is smoke_test.py's linked-executable
+# check (``readelf -V`` + bytes).
+GLIBC_ONLY_UNDEFINED_EXACT = {
+    "__errno_location",
+    "__memcpy_chk",
+    "__memmove_chk",
+    "__memset_chk",
+    "__sprintf_chk",
+    "__snprintf_chk",
+    "__fprintf_chk",
+    "__printf_chk",
+}
+GLIBC_ONLY_UNDEFINED_PREFIXES = (
+    "__isoc99_",
+    "__isoc23_",
+)
 
-    Objects built against glibc carry versioned-symbol records naming
-    ``GLIBC_*``; objects built against musl never do. Scanning the raw bytes
-    catches both version records and any embedded ``symbol@GLIBC_*`` strings
-    without depending on a specific nm/readelf flavour being installed.
-    """
-    return b"GLIBC_" in archive.read_bytes()
+
+def list_undefined_globals(archive: Path, kind: str, exe: str) -> list[str]:
+    """Return undefined global symbol names via ``nm -u`` (dumpbin fallback)."""
+    if kind == "dumpbin":
+        proc = subprocess.run(
+            [exe, "/NOLOGO", "/SYMBOLS", str(archive)],
+            check=True,
+            capture_output=True,
+            text=True,
+            errors="replace",
+        )
+        syms: list[str] = []
+        pat = re.compile(r"\bExternal\b.*\|\s*(\S+)")
+        for line in proc.stdout.splitlines():
+            if "UNDEF" not in line:
+                continue
+            m = pat.match(line) or pat.search(line)
+            if m:
+                syms.append(m.group(1))
+        return syms
+
+    args = [exe, "-u", "-g", "-P", str(archive)] if kind == "apple-nm" else [exe, "-g", "--undefined-only", "-P", str(archive)]
+    proc = subprocess.run(args, check=True, capture_output=True, text=True, errors="replace")
+    syms = []
+    for raw in proc.stdout.splitlines():
+        line = raw.strip()
+        if not line or line.endswith(":"):
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        name, stype = parts[0], parts[1]
+        if stype not in ("U", "u"):
+            continue
+        syms.append(name)
+    return syms
+
+
+def find_glibc_only_undefined(archive: Path, kind: str, exe: str) -> list[str]:
+    """Return glibc-only ABI symbols referenced (undefined) by a musl archive."""
+    hits: list[str] = []
+    seen: set[str] = set()
+    for name in list_undefined_globals(archive, kind, exe):
+        if name in seen:
+            continue
+        seen.add(name)
+        if name in GLIBC_ONLY_UNDEFINED_EXACT or name.startswith(GLIBC_ONLY_UNDEFINED_PREFIXES):
+            hits.append(name)
+    return sorted(hits)
 
 
 def audit_archive(archive: Path, prefix: str, target: str, kind: str, exe: str, allow_cxx: bool) -> list[tuple[str, str]]:
@@ -293,13 +355,17 @@ def main() -> int:
             print(f"[audit] ERROR: missing archive {path}", file=sys.stderr)
             return 1
         if is_musl:
-            # A musl archive must carry zero glibc version references; a
-            # GLIBC_* hit means glibc objects leaked into the build.
-            if contains_glibc_refs(path):
-                total_bad += 1
-                print(f"[audit] FAIL: glibc (GLIBC_*) references found in musl archive {fname}", file=sys.stderr)
+            # Relocatable .o files inside a .a carry no GLIBC_* version tags,
+            # so a raw b"GLIBC_" byte scan would be vacuous. Check undefined
+            # symbols (nm -u) for glibc-only ABI symbols instead; smoke_test.py's
+            # linked-executable GLIBC_* check (readelf -V + bytes) remains the
+            # authoritative version-need check.
+            glibc_hits = find_glibc_only_undefined(path, kind, exe)
+            if glibc_hits:
+                total_bad += len(glibc_hits)
+                print(f"[audit] FAIL: glibc-only undefined symbols in musl archive {fname}: {', '.join(glibc_hits)}", file=sys.stderr)
             else:
-                print(f"[audit] {fname}: no GLIBC_* references (musl)")
+                print(f"[audit] {fname}: no glibc-only undefined symbols (musl)")
         bad = audit_archive(path, prefix, args.target, kind, exe, allow_cxx)
         if bad:
             total_bad += len(bad)

@@ -89,7 +89,7 @@ def target_cmake_args(target: str, baselines: dict) -> tuple[list[str], str]:
     if target in ("linux-x64", "linux-arm64"):
         return [], "elf"
     if target in ("linux-x64-musl", "linux-arm64-musl"):
-        # Built natively inside an alpine:3.21 (musl) container; pinning the
+        # Built natively inside an alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab (musl) container; pinning the
         # processor keeps Argon2's opt.c (x86_64) vs ref.c (aarch64) selection
         # deterministic regardless of the container host's uname output.
         processor = "x86_64" if target == "linux-x64-musl" else "aarch64"
@@ -137,20 +137,22 @@ def target_cmake_args(target: str, baselines: dict) -> tuple[list[str], str]:
             f"-DCMAKE_MSVC_RUNTIME_LIBRARY={baselines['windows_crt']}",
         ], "pe"
     if target == "windows-arm64":
-        # Cross-compiled on an x64 host with the MSVC amd64_arm64 developer
-        # prompt. AWS-LC (crypto/CMakeLists.txt) handles WIN32/aarch64 with
-        # PERLASM_STYLE=win64 and ASSEMBLY (.S) files via enable_language(ASM);
-        # its ClangCL requirement only applies to the Visual Studio generator
-        # (which we never use -- Ninja here), so armasm64 from the amd64_arm64
-        # prompt is the assembler. Keep asm on (OPENSSL_NO_ASM=OFF) and Perl
-        # code generation on (DISABLE_PERL=OFF, the default) for the win64
-        # perlasm output.
+        # Cross-compiled on an x64 host. AWS-LC v5.19.0 emits GAS-syntax .S
+        # files for WIN32/aarch64, which armasm64 cannot assemble; AWS-LC's
+        # own Windows ARM64 CI uses clang-cl. Clang-cl with the
+        # arm64-pc-windows-msvc target assembles those GAS-syntax sources
+        # while still targeting the MSVC ABI/CRT (/MD). Keep asm on
+        # (OPENSSL_NO_ASM=OFF) and Perl code generation on (DISABLE_PERL=OFF,
+        # the default) for the win64 perlasm output.
         return [
             "-DCMAKE_SYSTEM_NAME=Windows",
             "-DCMAKE_SYSTEM_PROCESSOR=ARM64",
-            "-DCMAKE_C_COMPILER=cl",
-            "-DCMAKE_CXX_COMPILER=cl",
-            "-DCMAKE_ASM_COMPILER=armasm64",
+            "-DCMAKE_C_COMPILER=clang-cl",
+            "-DCMAKE_CXX_COMPILER=clang-cl",
+            "-DCMAKE_ASM_COMPILER=clang-cl",
+            "-DCMAKE_C_COMPILER_TARGET=arm64-pc-windows-msvc",
+            "-DCMAKE_CXX_COMPILER_TARGET=arm64-pc-windows-msvc",
+            "-DCMAKE_ASM_COMPILER_TARGET=arm64-pc-windows-msvc",
             "-DOPENSSL_NO_ASM=OFF",
             "-DDISABLE_PERL=OFF",
             f"-DCMAKE_MSVC_RUNTIME_LIBRARY={baselines['windows_crt']}",
@@ -189,6 +191,8 @@ def generate_argon2_header(argon2_src: Path, out_dir: Path) -> None:
 
 def detect_compiler_version(target: str) -> str:
     try:
+        if target == "windows-arm64":
+            return capture(["clang-cl", "--version"]).splitlines()[0]
         if target.startswith("windows-"):
             proc = subprocess.run(["cl.exe"], capture_output=True, text=True)
             first = (proc.stderr or proc.stdout).splitlines()[0]

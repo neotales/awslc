@@ -140,6 +140,7 @@ jobs:
           persist-credentials: false
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        if: ${{ !endsWith(matrix.target, '-musl') }}
         with:
           go-version: "1.23.x"
 
@@ -154,12 +155,38 @@ jobs:
         run: |
           brew install cmake ninja
 
-      - name: Install build tools (Windows)
-        if: runner.os == 'Windows'
+      - name: Install build tools (Windows x64)
+        if: runner.os == 'Windows' && matrix.target == 'windows-x64'
         shell: pwsh
         run: |
           choco install -y ninja nasm --no-progress
           echo "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      # windows-arm64 builds with clang-cl (AWS-LC v5.19.0 emits GAS-syntax
+      # .S files for WIN32/aarch64 that armasm64 cannot assemble; AWS-LC's
+      # own Windows ARM64 CI uses clang-cl), so nasm is skipped here.
+      - name: Install build tools (Windows ARM64)
+        if: runner.os == 'Windows' && matrix.target == 'windows-arm64'
+        shell: pwsh
+        run: |
+          choco install -y ninja --no-progress
+          if (-not (Get-Command clang-cl -ErrorAction SilentlyContinue)) {
+            $candidates = @("C:\Program Files\LLVM\bin") + @(Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Tools\Llvm\x64\bin\clang-cl.exe" -ErrorAction SilentlyContinue | ForEach-Object { $_.DirectoryName })
+            foreach ($candidate in $candidates) {
+              if (Test-Path "$candidate\clang-cl.exe") {
+                echo $candidate | Out-File -FilePath $env:GITHUB_PATH -Append
+                $env:PATH = "$candidate;$env:PATH"
+                break
+              }
+            }
+          }
+          if (-not (Get-Command clang-cl -ErrorAction SilentlyContinue)) {
+            choco install -y llvm --no-progress
+            echo "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+            $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+          }
+          Get-Command clang-cl
+          clang-cl --version
 
       - name: Setup MSVC (Windows)
         if: runner.os == 'Windows'
@@ -170,8 +197,11 @@ jobs:
       - name: Build, audit, and smoke test (musl/Alpine)
         if: contains(matrix.target, '-musl')
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          docker run --rm -v "$PWD:/work" -w /work alpine:3.21 sh -c 'apk add --no-cache build-base cmake ninja go perl python3 git linux-headers && python3 scripts/build.py --target "${{ matrix.target }}" --version "${{ needs.plan.outputs.version }}" --out-dir dist'
+          docker run --rm -v "$PWD:/work" -w /work -e TARGET -e VERSION -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab sh -c 'trap '\''chown -R "$HOST_UID:$HOST_GID" .build dist 2>/dev/null || true'\'' EXIT; apk add --no-cache build-base cmake ninja go perl python3 git linux-headers && python3 scripts/build.py --target "$TARGET" --version "$VERSION" --out-dir dist'
 
       - name: Build, audit, and smoke test
         if: ${{ !contains(matrix.target, '-musl') }}

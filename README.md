@@ -23,12 +23,12 @@ Release versions follow `<aws-lc-version>-<packaging-rev>` (e.g. `5.19.0-1`, tag
 | --- | --- | --- | --- |
 | `linux-x64` | `ubuntu-22.04` | glibc 2.35, baseline x86-64 (runtime CPU dispatch in AWS-LC; SSE2 in Argon2) | `.tar.gz` |
 | `linux-arm64` | `ubuntu-22.04-arm` | glibc 2.35, aarch64 | `.tar.gz` |
-| `linux-x64-musl` | `ubuntu-24.04` (Alpine 3.21 container) | musl libc, `x86_64-unknown-linux-musl`, baseline x86-64 (SSE2 in Argon2); built natively inside `alpine:3.21` with `build-base cmake ninja go perl python3 git linux-headers` | `.tar.gz` |
+| `linux-x64-musl` | `ubuntu-24.04` (Alpine 3.21 container) | musl libc, `x86_64-unknown-linux-musl`, baseline x86-64 (SSE2 in Argon2); built natively inside `alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab` (multi-arch manifest list digest, verified with `docker buildx imagetools inspect alpine:3.21`) with `build-base cmake ninja go perl python3 git linux-headers` | `.tar.gz` |
 | `linux-arm64-musl` | `ubuntu-24.04-arm` (Alpine 3.21 container) | musl libc, `aarch64-unknown-linux-musl` | `.tar.gz` |
 | `macos-arm64` | `macos-15` | `MACOSX_DEPLOYMENT_TARGET=14.4` | `.tar.gz` |
 | `macos-x64` | `macos-15` | `MACOSX_DEPLOYMENT_TARGET=14.4`, cross-compiled | `.tar.gz` |
 | `windows-x64` | `windows-2022` | MSVC dynamic CRT `/MD` (`MultiThreadedDLL`, verified with `/NODEFAULTLIB:libcmt`) | `.zip` |
-| `windows-arm64` | `windows-2022` | MSVC `amd64_arm64` cross-compile (ARM64, `/MD` verified with `/NODEFAULTLIB:libcmt`); AWS-LC `win64` perlasm via `armasm64`, `OPENSSL_NO_ASM=OFF`, `DISABLE_PERL=OFF`; smoke test is compile+link only (not executed on the x64 host) | `.zip` |
+| `windows-arm64` | `windows-2022` | `clang-cl` cross-compile targeting `arm64-pc-windows-msvc` with the MSVC ARM64 SDK (`amd64_arm64` developer prompt, `/MD` verified with `/NODEFAULTLIB:libcmt`); AWS-LC `v5.19.0` emits GAS-syntax `.S` files for `WIN32/aarch64` that `armasm64` cannot assemble, so `clang-cl` is the C/C++/ASM compiler (as in AWS-LC's own Windows ARM64 CI), `OPENSSL_NO_ASM=OFF`, `DISABLE_PERL=OFF`; smoke test is compile+link only (not executed on the x64 host) | `.zip` |
 | `ios-arm64` | `macos-15` | `iphoneos` SDK, iOS 17.4 | `.tar.gz` |
 | `ios-arm64-sim` | `macos-15` | `iphonesimulator` SDK, iOS 17.4 | `.tar.gz` |
 | `android-arm64` | `ubuntu-22.04` | Android NDK `arm64-v8a`, API 28 | `.tar.gz` |
@@ -62,7 +62,7 @@ awslc-<version>-<target>/
 
 Library filenames are prefixed so `-lanomaly_awslc_ssl -lanomaly_awslc_crypto -lanomaly_argon2` never accidentally resolves to a system `libssl`/`libcrypto`.
 
-The musl archives (`linux-x64-musl`, `linux-arm64-musl`) have the identical layout above; `audit_symbols.py` additionally fails if any `GLIBC_*` reference appears in a musl archive, and `smoke_test.py` likewise verifies the linked musl smoke executable has zero `GLIBC_*` version needs before running it.
+The musl archives (`linux-x64-musl`, `linux-arm64-musl`) have the identical layout above; `audit_symbols.py` additionally checks undefined symbols (`nm -u`) on musl archives for glibc-only ABI symbols (`__isoc99_*`, `__isoc23_*`, `__errno_location`, `__memcpy_chk`, `__memmove_chk`, `__memset_chk`, `__sprintf_chk`, `__snprintf_chk`, `__fprintf_chk`, `__printf_chk`) — relocatable `.o` files inside a `.a` carry no `GLIBC_*` version tags, so a raw byte scan there would be vacuous — and `smoke_test.py`'s linked-executable `GLIBC_*` check (`readelf -V` + bytes) remains the authoritative check that the musl smoke executable has zero `GLIBC_*` version needs before running it.
 
 ### Downloads
 
@@ -91,12 +91,12 @@ This clones and verifies both upstreams into `.build/src/`, builds, runs [`scrip
 For the musl targets, build natively inside Alpine (the supported path, mirroring CI):
 
 ```sh
-docker run --rm -v "$PWD:/work" -w /work alpine:3.21 sh -c \
-  'apk add --no-cache build-base cmake ninja go perl python3 git linux-headers && python3 scripts/build.py --target linux-x64-musl'
+docker run --rm -v "$PWD:/work" -w /work -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab sh -c \
+  'trap '\''chown -R "$HOST_UID:$HOST_GID" .build dist 2>/dev/null || true'\'' EXIT; apk add --no-cache build-base cmake ninja go perl python3 git linux-headers && python3 scripts/build.py --target linux-x64-musl'
 # or: --target linux-arm64-musl  (on an arm64 host / ubuntu-24.04-arm runner)
 ```
 
-`windows-arm64` is cross-compiled on `windows-2022` from an `amd64_arm64` MSVC developer prompt (`ilammy/msvc-dev-cmd` with `arch: amd64_arm64`); run `python3 scripts/build.py --target windows-arm64` from that prompt.
+`windows-arm64` is cross-compiled on `windows-2022` with `clang-cl` (`arm64-pc-windows-msvc`) plus the MSVC ARM64 SDK, from an `amd64_arm64` MSVC developer prompt (`ilammy/msvc-dev-cmd` with `arch: amd64_arm64`; no `nasm` needed — `clang-cl` is verified with `Get-Command clang-cl` and installed via `llvm` only if missing); run `python3 scripts/build.py --target windows-arm64` from that prompt.
 
 ## Upstream tracking and releases
 
