@@ -24,7 +24,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from audit_symbols import should_skip_prefix  # noqa: E402
+from audit_symbols import list_defined_globals, should_skip_prefix  # noqa: E402
 
 TARGETS = (
     "linux-x64",
@@ -333,6 +333,53 @@ def main() -> int:
         print(f"[build] skipped {len(skipped_syms)} non-identifier/CRT/COMDAT symbol(s): {preview}{more}")
     existing_syms = {s for s in raw_syms if not should_skip_prefix(s)}
     existing_syms.update(extra_cxx_symbols)
+
+    # On PE targets built with clang-cl (windows-arm64), read_symbols.go's PE
+    # reader misses most defined globals: in CI run 53061019287 it extracted
+    # only 1236 symbols from the clang-cl ARM64 COFF (BigObj) crypto.lib +
+    # ssl.lib, missing 2557 crypto + 615 ssl C symbols (SSL_CTX_new, ...),
+    # presumably because clang-cl emits COFF symbols with Type/StorageClass
+    # values listSymbolsPE skips. llvm-nm saw all of them (6769 + 1448
+    # defined globals in the Pass 2 audit). So for any PE target where
+    # llvm-nm is available, merge its defined globals into symbols.txt
+    # before Pass 2. Fail fast on windows-arm64, where the gap is known
+    # and read_symbols.go alone is not sufficient; on other PE targets
+    # (cl.exe, where read_symbols.go works) a missing llvm-nm is only a
+    # warning.
+    if obj_fmt == "pe":
+        llvm_nm = shutil.which("llvm-nm")
+        if llvm_nm is None:
+            if target == "windows-arm64":
+                raise RuntimeError(
+                    "windows-arm64: llvm-nm not found in PATH; it is required to "
+                    "recover the defined global symbols read_symbols.go misses "
+                    "in clang-cl-built COFF archives"
+                )
+            print("[build] WARNING: llvm-nm not found; using read_symbols.go symbols only for PE target")
+        else:
+            nm_syms: set[str] = set()
+            for archive in (p1_crypto, p1_ssl):
+                for name, _stype in list_defined_globals(archive, "nm", llvm_nm):
+                    nm_syms.add(name)
+            # Exact same filter as for read_symbols.go output above:
+            # should_skip_prefix drops non-identifiers (C++ mangled '?',
+            # '@', '.', '$', COMDAT/section symbols), ALLOWED_EXACT CRT/UCRT
+            # inline symbols (printf, time/stat wrappers, __chkstk,
+            # __security_cookie, ...), and ALLOWED_PREFIXES compiler-runtime
+            # symbols (__arm64_, __aarch64_, __guard_, __imp_, ...). The
+            # extra '_Z' guard drops Itanium-mangled names defensively
+            # (MSVC COFF mangling starts with '?', already excluded above),
+            # mirroring read_symbols.go, which skips all C++ mangled
+            # symbols. Only plain C/asm identifiers survive to be prefixed.
+            nm_kept = {s for s in nm_syms if not should_skip_prefix(s) and not s.startswith("_Z")}
+            added_syms = nm_kept - existing_syms
+            print(
+                f"[build] llvm-nm ({llvm_nm}): {len(nm_syms)} defined global symbol(s) in Pass 1 "
+                f"PE archives, {len(nm_kept)} kept after identifier/CRT/COMDAT filtering, "
+                f"{len(added_syms)} additional vs read_symbols.go"
+            )
+            existing_syms.update(nm_kept)
+
     symbols_file.write_text("\n".join(sorted(existing_syms)) + "\n", encoding="utf-8")
     sym_count = len(existing_syms)
     print(f"[build] extracted {sym_count} AWS-LC symbols for prefixing ({obj_fmt})")

@@ -22,6 +22,7 @@ ALLOWED_EXACT = {
     "_xmm",
     "_fltused",
     "__security_check_cookie",
+    "__security_cookie",
     "__chkstk",
     "___chkstk_ms",
     "__GSHandlerCheck",

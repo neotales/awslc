@@ -91,8 +91,20 @@ def main() -> int:
     if target in ("windows-x64", "windows-arm64"):
         exe = args.work_dir / "smoke.exe"
         obj = args.work_dir / "smoke.obj"
+        # windows-arm64 is cross-compiled from an x64 host and only linked,
+        # never executed here (see is_host_runnable). Use clang-cl --target=
+        # arm64-pc-windows-msvc (the same compiler/target as the windows-arm64
+        # build in build.py) so it emits ARM64 COFF objects and invokes the
+        # ARM64 link.exe, rather than plain cl.exe from an x64 prompt, which
+        # would produce x64 objects that cannot link the ARM64 libraries.
+        # (cl.exe from the amd64_arm64 MSVC prompt would also work.)
+        compiler = (
+            ["clang-cl", "--target=arm64-pc-windows-msvc"]
+            if target == "windows-arm64"
+            else ["cl.exe"]
+        )
         cmd = [
-            "cl.exe",
+            *compiler,
             "/nologo",
             "/std:c11",
             "/MD",
