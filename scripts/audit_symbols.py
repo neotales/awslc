@@ -247,7 +247,6 @@ def is_allowed(sym: str, prefix: str, target: str, allow_cxx: bool) -> bool:
 # authoritative ``GLIBC_*`` version check is smoke_test.py's linked-executable
 # check (``readelf -V`` + bytes).
 GLIBC_ONLY_UNDEFINED_EXACT = {
-    "__errno_location",
     "__memcpy_chk",
     "__memmove_chk",
     "__memset_chk",
@@ -376,7 +375,7 @@ def main() -> int:
                 print(f"  ... and {len(bad) - 100} more", file=sys.stderr)
 
     if total_bad:
-        print(f"[audit] FAILED with {total_bad} unprefixed symbol(s)", file=sys.stderr)
+        print(f"[audit] FAILED with {total_bad} audit failure(s)", file=sys.stderr)
         return 1
     print("[audit] OK: all defined global symbols are properly prefixed")
     return 0

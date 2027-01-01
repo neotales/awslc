@@ -62,7 +62,7 @@ awslc-<version>-<target>/
 
 Library filenames are prefixed so `-lanomaly_awslc_ssl -lanomaly_awslc_crypto -lanomaly_argon2` never accidentally resolves to a system `libssl`/`libcrypto`.
 
-The musl archives (`linux-x64-musl`, `linux-arm64-musl`) have the identical layout above; `audit_symbols.py` additionally checks undefined symbols (`nm -u`) on musl archives for glibc-only ABI symbols (`__isoc99_*`, `__isoc23_*`, `__errno_location`, `__memcpy_chk`, `__memmove_chk`, `__memset_chk`, `__sprintf_chk`, `__snprintf_chk`, `__fprintf_chk`, `__printf_chk`) — relocatable `.o` files inside a `.a` carry no `GLIBC_*` version tags, so a raw byte scan there would be vacuous — and `smoke_test.py`'s linked-executable `GLIBC_*` check (`readelf -V` + bytes) remains the authoritative check that the musl smoke executable has zero `GLIBC_*` version needs before running it.
+The musl archives (`linux-x64-musl`, `linux-arm64-musl`) have the identical layout above; `audit_symbols.py` additionally checks undefined symbols (`nm -u`) on musl archives for glibc-only ABI symbols (`__isoc99_*`, `__isoc23_*`, `__memcpy_chk`, `__memmove_chk`, `__memset_chk`, `__sprintf_chk`, `__snprintf_chk`, `__fprintf_chk`, `__printf_chk`) — relocatable `.o` files inside a `.a` carry no `GLIBC_*` version tags, so a raw byte scan there would be vacuous — and `smoke_test.py`'s linked-executable `GLIBC_*` check (`readelf -V` + bytes) remains the authoritative check that the musl smoke executable has zero `GLIBC_*` version needs before running it.
 
 ### Downloads
 
